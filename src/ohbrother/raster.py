@@ -6,8 +6,8 @@ Handles both single-color and two-color (black+red) jobs.
 Stream structure per image:
     ESC i S          status request (printer responds mid-write; drained by backend)
     ESC i z          media and quality
-    ESC i M          autocut on
-    ESC i A          cut every 1
+    ESC i M          autocut on/off
+    ESC i A          cut every 1 (only applies with autocut on)
     ESC i K          expanded mode (cut_at_end, dpi_600, two_color flags)
     ESC i d          feed margin
     [raster rows]    0x67/0x77 row headers + data
@@ -113,8 +113,8 @@ def rasterize_pages(
         # ESC i z: media and quality (10-byte payload)
         buf.write(_media_quality(label, n_rows, hq, page_idx))
 
-        # ESC i M: autocut on (bit 6)
-        buf.write(b"\x1B\x69\x4D\x40")
+        # ESC i M: autocut (bit 6) — cuts after every label
+        buf.write(b"\x1B\x69\x4D" + (b"\x40" if cut else b"\x00"))
 
         # ESC i A: cut every 1
         buf.write(b"\x1B\x69\x41\x01")

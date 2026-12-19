@@ -150,6 +150,13 @@ class TestRasterStream(unittest.TestCase):
         self.assertTrue(data_cut[idx_cut + 3]    & 0x08)
         self.assertFalse(data_no_cut[idx_no_cut + 3] & 0x08)
 
+    def test_no_cut_turns_autocut_off_on_every_page(self):
+        imgs = [self._white(696, 1)] * 3
+        for cut, on, off in [(True, 3, 0), (False, 0, 3)]:
+            data = rasterize(imgs, "62", cut=cut)
+            self.assertEqual(data.count(b"\x1b\x69\x4d\x40"), on)
+            self.assertEqual(data.count(b"\x1b\x69\x4d\x00"), off)
+
     def test_two_color_flag_in_expanded_mode(self):
         # ESC i K byte: bit 0 = two_color_printing
         data_red    = rasterize([Image.new("RGB", (696, 1), (255, 0, 0))], "62red", red=True)
