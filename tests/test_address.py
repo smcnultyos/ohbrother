@@ -5,8 +5,10 @@ import unittest
 from io import StringIO
 from unittest.mock import patch
 
+from PIL import ImageOps
+
 from ohbrother.address import format_address, looks_like_address
-from ohbrother.render import label_dims, render_address
+from ohbrother.render import label_dims, render_address, render_text
 
 
 class TestFormatAddress(unittest.TestCase):
@@ -55,6 +57,23 @@ class TestFormatAddress(unittest.TestCase):
         self.assertIn("Apt", result)
         self.assertIn("3B", result)
 
+    def test_subaddress_included(self):
+        # usaddress tags these as Subaddress*, not Occupancy*.
+        result = format_address("jane smith 12 oak street apartment 1204 denver co 80202")
+        self.assertIn("12 Oak Street Apartment 1204", result.splitlines())
+        result = format_address("acme corp 1 elm dr building 4 austin tx 78701")
+        self.assertIn("Building 4", result)
+
+    def test_country_is_last_line(self):
+        result = format_address("jane smith 123 main st springfield il 62701 usa")
+        self.assertEqual(result.splitlines()[-1], "USA")
+
+    def test_unhandled_part_raises_instead_of_being_dropped(self):
+        tagged = {"AddressNumber": "1", "StreetName": "elm", "LandmarkName": "city hall"}
+        with patch("usaddress.tag", return_value=(tagged, "Street Address")):
+            with self.assertRaisesRegex(ValueError, "city hall"):
+                format_address("city hall 1 elm")
+
     def test_unparseable_raises_value_error(self):
         with self.assertRaises(ValueError):
             format_address("the quick brown fox jumps over the lazy dog")
@@ -100,6 +119,22 @@ class TestRenderAddress(unittest.TestCase):
         img = render_address("jane smith 123 main st springfield il 62701", "62x100")
         w, h = label_dims("62x100")
         self.assertEqual(img.size, (h, w))  # landscape: height becomes width
+
+    def test_long_address_is_not_clipped(self):
+        img = render_address(
+            "bartholomew featherstonehaugh 12345 southwest martin luther king "
+            "junior boulevard apartment 1204 san bernardino california 92401"
+        )
+        _, top, _, bottom = ImageOps.invert(img.convert("L")).getbbox()
+        self.assertGreater(top, 0)
+        self.assertLess(bottom, img.height)
+
+    def test_font_size_is_kept_when_the_address_fits(self):
+        raw = "jane smith 123 main st springfield il 62701"
+        w, h = label_dims("29x90")
+        expected = render_text(format_address(raw), label_width_px=h,
+                               label_height_px=w, font_size=60)
+        self.assertEqual(render_address(raw, font_size=60).tobytes(), expected.tobytes())
 
     def test_default_label_is_29x90(self):
         img = render_address("jane smith 123 main st springfield il 62701")

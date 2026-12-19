@@ -15,6 +15,8 @@ _STREET_KEYS = [
     "StreetName",
     "StreetNamePostType",
     "StreetNamePostDirectional",
+    "SubaddressType",
+    "SubaddressIdentifier",
     "OccupancyType",
     "OccupancyIdentifier",
 ]
@@ -24,6 +26,8 @@ _CITY_STATE_ZIP_KEYS = [
     "StateName",
     "ZipCode",
 ]
+
+_HANDLED_KEYS = {"Recipient", "CountryName", *_STREET_KEYS, *_CITY_STATE_ZIP_KEYS}
 
 
 def _title(token: str) -> str:
@@ -36,12 +40,14 @@ def _title(token: str) -> str:
 def format_address(raw: str) -> str:
     """Parse and format an unstructured address string for label printing.
 
-    Returns a 2–3 line string:
+    Returns a 2–4 line string:
         Recipient (if present)
         Street address [+ occupancy]
         City, State ZIP
+        COUNTRY (if present)
 
-    Raises ValueError if the input cannot be classified as a street address.
+    Raises ValueError if the input cannot be classified as a street address,
+    or contains a part this function has no place for. Nothing is dropped.
     """
     try:
         tagged, addr_type = usaddress.tag(raw)
@@ -51,6 +57,13 @@ def format_address(raw: str) -> str:
     if addr_type != "Street Address":
         raise ValueError(
             f"Could not parse {raw!r} as a street address (got type {addr_type!r})"
+        )
+
+    unhandled = [v for k, v in tagged.items() if k not in _HANDLED_KEYS]
+    if unhandled:
+        raise ValueError(
+            f"Don't know where to put {', '.join(map(repr, unhandled))} in {raw!r}. "
+            f"Use 'ohbrother print' to lay out this address yourself."
         )
 
     recipient_parts = [v for k, v in tagged.items() if k == "Recipient"]
@@ -70,6 +83,8 @@ def format_address(raw: str) -> str:
         lines.append(" ".join(street_parts))
     if city_state_zip:
         lines.append(city_state_zip)
+    if "CountryName" in tagged:
+        lines.append(tagged["CountryName"].upper())
 
     return "\n".join(lines)
 

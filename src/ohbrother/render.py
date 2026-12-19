@@ -142,11 +142,20 @@ def render_address(
     Renders with the long dimension as the text width so the address reads
     left-to-right on the physical label. The rasterizer's auto-rotate flips
     the image to portrait to match the tape's printable area.
+
+    font_size is a maximum: it is reduced if the address would not fit.
     """
     from .address import format_address
     w, h = label_dims(label_id)
+    text = format_address(raw)
+    # With no fixed height, render_text() returns the height the text needs.
+    while font_size > 20 and render_text(
+        text, label_width_px=h, font_size=font_size, padding=padding,
+        font_path=font_path,
+    ).height > w:
+        font_size -= 2
     return render_text(
-        format_address(raw),
+        text,
         label_width_px=h,   # landscape: long dim as text width
         label_height_px=w,  # landscape: short dim as text height
         font_size=font_size,
