@@ -257,13 +257,8 @@ def _cmd_print(args: argparse.Namespace) -> None:
         return
 
     with Printer(identifier, opts) as p:
-        st = p.status()
-        print(f"Ready — {st.get('media_width_mm')}mm {st.get('media_type')} tape")
         post = p.print_images(images)
-        if post.get("errors"):
-            print(f"Errors: {', '.join(post['errors'])}", file=sys.stderr)
-            sys.exit(1)
-        print(f"Done — {post.get('status_type')}")
+    print(f"Done — {post['status_type']}")
 
 
 def _cmd_address(args: argparse.Namespace) -> None:
@@ -287,16 +282,20 @@ def _cmd_address(args: argparse.Namespace) -> None:
         return
 
     with Printer(identifier, opts) as p:
-        st = p.status()
-        print(f"Ready — {st.get('media_width_mm')}mm {st.get('media_type')} tape")
         post = p.print_images([img])
-        if post.get("errors"):
-            print(f"Errors: {', '.join(post['errors'])}", file=sys.stderr)
-            sys.exit(1)
-        print(f"Done — {post.get('status_type')}")
+    print(f"Done — {post['status_type']}")
 
 
 def main() -> None:
+    from .exceptions import PrinterError
+    try:
+        _run()
+    except PrinterError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+def _run() -> None:
     parser = _build_parser()
     args = parser.parse_args()
 

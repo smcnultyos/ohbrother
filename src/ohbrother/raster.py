@@ -47,9 +47,35 @@ def rasterize(
 ) -> bytes:
     """Return the complete raster byte stream for the given images and label.
 
-    Raises ValueError for unknown label_id or if a die-cut image has wrong
-    dimensions.
+    Raises ValueError for unknown label_id, no images, or if a die-cut image
+    has wrong dimensions.
     """
+    return b"".join(rasterize_pages(
+        images, label_id, rotate=rotate, dpi_600=dpi_600, hq=hq, cut=cut,
+        dither=dither, threshold=threshold, red=red,
+    ))
+
+
+def rasterize_pages(
+    images: Sequence[Image.Image],
+    label_id: str,
+    *,
+    rotate: str | int = "auto",
+    dpi_600: bool = False,
+    hq: bool = True,
+    cut: bool = True,
+    dither: bool = False,
+    threshold: float = 70.0,
+    red: bool = False,
+) -> list[bytes]:
+    """Return the raster stream split into one chunk per image.
+
+    The first chunk carries the preamble; joined, the chunks are exactly what
+    rasterize() returns. The printer must confirm each page before it is sent
+    the next one, so Printer.print_images() needs the page boundaries.
+    """
+    if not images:
+        raise ValueError("No images to print.")
     if label_id not in LABELS:
         raise ValueError(f"Unknown label: {label_id!r}. Run 'ohbrother list-labels'.")
 
@@ -70,6 +96,7 @@ def rasterize(
     buf.write(b"\x1B\x40")            # ESC @: initialize
     buf.write(b"\x1B\x69\x61\x01")  # ESC i a: switch to raster mode
 
+    pages: list[bytes] = []
     for page_idx, img in enumerate(images):
         im = _prepare(img, label, rotate, dpi_600, red)
         n_rows = im.size[1]
@@ -108,7 +135,10 @@ def rasterize(
         # Print command
         buf.write(b"\x1A" if page_idx == len(images) - 1 else b"\x0C")
 
-    return buf.getvalue()
+        pages.append(buf.getvalue())
+        buf = BytesIO()
+
+    return pages
 
 
 # ---------------------------------------------------------------------------

@@ -4,30 +4,33 @@ The QL-800 presents as USB class 8 (Mass Storage / BOT) even in printer mode,
 which bypasses brother_ql's stock pyusb backend (class-7 only). Two quirks
 distinguish it from older QL models:
 
-- The raster stream embeds ESC i S; the printer responds with a 32-byte status
-  packet mid-write. That packet must be drained before the next status read or
-  you get stale data. drain_context() handles this with a background thread.
+- The raster stream embeds ESC i S, and the printer also reports progress on its
+  own (phase changes, print completed, errors). Those packets arrive while the
+  page is still being written. send_page() reads them in a background thread and
+  returns only once the printer confirms the page.
 
-- The IN endpoint returns ZLPs when idle rather than timing out. _read_status_packet()
-  loops until a 32-byte packet arrives.
+- The IN endpoint returns ZLPs when idle rather than timing out, so reads loop
+  until a 32-byte packet arrives.
 """
 
 from __future__ import annotations
 
 import threading
 import time
-from contextlib import contextmanager
-from typing import Iterator
 
 import usb.core
 import usb.util
 
 from .exceptions import EditorLiteModeError, PrinterError
-from .status import parse_status
+from .status import parse_status, raise_for_error
 
 BROTHER_VENDOR = 0x04F9
 QL800_PRINTER_PID = 0x209B
 QL800_STORAGE_PID = 0x209E
+
+_IDLE_POLL_S = 0.005
+_READY_TIMEOUT_S = 2.0      # "print completed" → "waiting to receive"
+_COOLING_TIMEOUT_S = 300.0  # the head pauses mid-job when it overheats
 
 
 class BrotherQLBackendQL800:
@@ -58,7 +61,10 @@ class BrotherQLBackendQL800:
         product = int(product_str, 16)
 
         if product == QL800_STORAGE_PID:
-            raise EditorLiteModeError()
+            raise EditorLiteModeError(
+                "Printer is in Editor Lite mode. Hold the Editor Lite button "
+                "until the green LED turns off, then reconnect."
+            )
 
         dev = usb.core.find(idVendor=vendor, idProduct=product)
         if dev is None:
@@ -106,47 +112,125 @@ class BrotherQLBackendQL800:
             pass
 
     def write(self, data: bytes) -> None:
-        self._ep_out.write(data, timeout=int(self.write_timeout))
+        """Write all of data, or raise PrinterError.
 
-    def _read_status_packet(self, timeout_s: float = 3.0) -> bytes:
-        deadline = time.monotonic() + timeout_s
-        while time.monotonic() < deadline:
-            try:
-                chunk = bytes(self._ep_in.read(64, timeout=500))
-                if len(chunk) == 32:
-                    return chunk
-                # ZLP or short packet — keep waiting
-            except usb.core.USBTimeoutError:
-                # No data for 500ms; the printer may have paused ZLPs mid-write.
-                # Continue retrying until the outer deadline rather than bailing early.
-                continue
-            except usb.core.USBError:
-                break
-        return b""
-
-    @contextmanager
-    def drain_context(self) -> Iterator[None]:
-        """Drain the mid-stream ESC i S response in the background.
-
-        brother_ql embeds ESC i S in the raster stream; the printer responds
-        mid-write. Starting the drain thread before write() ensures the packet
-        is consumed before the post-print request_status() call.
+        pyusb returns a short count, without raising, when a transfer times out
+        part-way. That is normal for long jobs, which are limited by print
+        speed, so keep going for as long as the printer accepts data.
         """
-        drained: list[bytes] = []
+        sent = 0
+        while sent < len(data):
+            try:
+                n = self._ep_out.write(data[sent:], timeout=int(self.write_timeout))
+            except usb.core.USBError as e:
+                raise PrinterError(
+                    f"USB write failed after {sent} of {len(data)} bytes: {e}"
+                ) from e
+            if n <= 0:
+                raise PrinterError(
+                    f"Printer stopped accepting data after {sent} of {len(data)} bytes"
+                )
+            sent += n
 
-        def _drain() -> None:
-            pkt = self._read_status_packet(timeout_s=6.0)
-            if pkt:
-                drained.append(pkt)
-
-        t = threading.Thread(target=_drain, daemon=True)
-        t.start()
+    def _read_packet(self, timeout_ms: int = 500) -> bytes | None:
+        """Do one read. Returns a 32-byte packet, or None if none was waiting."""
         try:
-            yield
-        finally:
-            t.join(timeout=7.0)
+            chunk = bytes(self._ep_in.read(64, timeout=timeout_ms))
+        except usb.core.USBTimeoutError:
+            return None
+        except usb.core.USBError as e:
+            raise PrinterError(f"USB read failed: {e}") from e
+        return chunk if len(chunk) == 32 else None  # ZLP or short packet
+
+    def _read_status(self, deadline: float) -> dict | None:
+        """Return the next valid status packet, or None once deadline passes."""
+        while time.monotonic() < deadline:
+            pkt = self._read_packet()
+            if pkt is None:
+                time.sleep(_IDLE_POLL_S)  # ZLPs return at once; don't spin
+                continue
+            status = parse_status(pkt)
+            if status["valid"]:
+                return status
+        return None
 
     def request_status(self) -> dict:
-        self.write(bytes([0x1B, 0x69, 0x53]))
-        raw = self._read_status_packet(timeout_s=3.0)
-        return parse_status(raw)
+        """Ask for status and return the reply. Do not call during printing."""
+        # Discard leftovers so an old packet can't be mistaken for the reply.
+        while self._read_packet(timeout_ms=50) is not None:
+            pass
+
+        self.write(b"\x1B\x69\x53")
+        deadline = time.monotonic() + 3.0
+        while (status := self._read_status(deadline)) is not None:
+            # Skip progress packets the printer sent on its own.
+            if status["status_type"] not in (
+                "print_completed", "notification", "phase_change"
+            ):
+                return status
+        return parse_status(b"")
+
+    def send_page(self, data: bytes, timeout_s: float) -> dict:
+        """Write one page and wait until the printer confirms it.
+
+        Returns the "print_completed" status. Raises StatusError if the printer
+        reports an error, or PrinterError if the write fails or no confirmation
+        arrives within timeout_s of the end of the write.
+        """
+        received: list[dict] = []
+        stop = threading.Event()
+
+        def _reader() -> None:
+            while not stop.is_set():
+                try:
+                    status = self._read_status(time.monotonic() + _IDLE_POLL_S)
+                except PrinterError:
+                    return  # the read below reports it if it persists
+                if status is not None:
+                    received.append(status)
+
+        reader = threading.Thread(target=_reader, daemon=True)
+        reader.start()
+        write_error: PrinterError | None = None
+        try:
+            self.write(data)
+        except PrinterError as e:
+            write_error = e
+        finally:
+            # One endpoint, one reader: finish here before reading below.
+            stop.set()
+            reader.join()
+
+        if write_error is not None:
+            # The printer's own explanation beats "write timed out".
+            for status in received:
+                raise_for_error(status)
+            raise write_error
+
+        completed: dict | None = None
+        deadline = time.monotonic() + timeout_s
+        while True:
+            status = received.pop(0) if received else self._read_status(deadline)
+            if status is None:
+                break
+            raise_for_error(status)
+
+            kind = status["status_type"]
+            if kind == "print_completed":
+                completed = status
+                deadline = time.monotonic() + _READY_TIMEOUT_S
+            elif kind == "phase_change" and status["phase"] == "receiving":
+                if completed is not None:
+                    return completed
+            elif kind == "notification":
+                if status["notification"] == "cooling_started":
+                    deadline = time.monotonic() + _COOLING_TIMEOUT_S
+                elif status["notification"] == "cooling_finished":
+                    deadline = time.monotonic() + timeout_s
+
+        if completed is None:
+            raise PrinterError(
+                "The printer did not confirm that the label printed. "
+                "Check the printer before retrying."
+            )
+        return completed

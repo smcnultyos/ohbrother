@@ -284,10 +284,18 @@ class TestStatusParsing(unittest.TestCase):
     def test_error_bits_decoded(self):
         pkt = bytearray(_LIVE_PACKET)
         pkt[8] = 0x01  # no_media
-        pkt[9] = 0x08  # cover_open
+        pkt[9] = 0x90  # cover_open, system_error
         st = parse_status(bytes(pkt))
         self.assertIn("no_media", st["errors"])
         self.assertIn("cover_open", st["errors"])
+        self.assertIn("system_error", st["errors"])
+
+    def test_documented_media_type_codes(self):
+        # The raster reference lists 0x4A/0x4B, but a live QL-800 sent 0x0A.
+        for raw, name in [(0x4A, "continuous"), (0x4B, "die_cut")]:
+            pkt = bytearray(_LIVE_PACKET)
+            pkt[11] = raw
+            self.assertEqual(parse_status(bytes(pkt))["media_type"], name)
 
     def test_die_cut_media_length(self):
         pkt = bytearray(_LIVE_PACKET)
@@ -316,6 +324,10 @@ class TestPreflight(unittest.TestCase):
             "errors": [],
             "two_color_tape": False,
             "text_color": 0x01,
+            "status_type": "ready",
+            "media_type": "continuous",
+            "media_width_mm": 62,
+            "media_length_mm": 0,
         }
         base.update(overrides)
         return base
@@ -341,6 +353,50 @@ class TestPreflight(unittest.TestCase):
             red=True,
             label="62red",
         )
+
+    def test_live_packet_passes_for_its_own_tape(self):
+        validate_preflight(parse_status(_LIVE_PACKET), red=True, label="62red")
+
+    def test_error_status_without_bits_raises(self):
+        with self.assertRaises(StatusError):
+            validate_preflight(self._status(status_type="error"), red=False, label="62")
+
+    def test_no_media_raises(self):
+        with self.assertRaises(StatusError):
+            validate_preflight(
+                self._status(media_type="no_media", media_width_mm=0),
+                red=False, label="62",
+            )
+
+    def test_every_label_accepts_only_its_own_media(self):
+        for label, spec in LABELS.items():
+            endless = spec.form_factor == "endless"
+            right = dict(
+                media_type="continuous" if endless else "die_cut",
+                media_width_mm=spec.tape_size[0],
+                media_length_mm=spec.tape_size[1],
+                two_color_tape=spec.two_color,
+            )
+            with self.subTest(label):
+                validate_preflight(self._status(**right), red=spec.two_color, label=label)
+                for wrong in (
+                    {"media_width_mm": spec.tape_size[0] + 1},
+                    {"media_length_mm": spec.tape_size[1] + 1},
+                    {"media_type": "die_cut" if endless else "continuous"},
+                ):
+                    with self.assertRaises(TapeMismatchError):
+                        validate_preflight(
+                            self._status(**{**right, **wrong}),
+                            red=spec.two_color, label=label,
+                        )
+
+    def test_red_on_single_color_tape_raises(self):
+        with self.assertRaises(TapeMismatchError):
+            validate_preflight(self._status(), red=True, label="62red")
+
+    def test_unknown_label_raises(self):
+        with self.assertRaises(ValueError):
+            validate_preflight(self._status(), red=False, label="nope")
 
     def test_invalid_status_raises(self):
         with self.assertRaises(StatusError):

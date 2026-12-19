@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from .backend import BrotherQLBackendQL800
 from .exceptions import PrinterError
 from .labels import LABELS
-from .raster import rasterize
+from .raster import rasterize_pages
 from .render import label_dims
 from .status import validate_preflight
 
@@ -75,7 +75,7 @@ class Printer:
         """Feed and cut without printing.
 
         Builds a minimal raster sequence that omits ESC i S so no mid-stream
-        status response is generated and no drain thread is needed.
+        status response is generated and no reader thread is needed.
         """
         be = self._require_open()
         opts = self._opts
@@ -114,13 +114,17 @@ class Printer:
         time.sleep(0.2)
 
     def print_images(self, images: list[PILImage]) -> dict:
-        """Preflight, rasterize, write, and return post-print status."""
+        """Print images one page at a time and return the final status.
+
+        Returns only after the printer confirms every page. Raises
+        TapeMismatchError if the wrong media is loaded, StatusError if the
+        printer reports an error, and PrinterError if a page can't be sent or
+        is never confirmed. Pages before the failed one have already printed.
+        """
         be = self._require_open()
         opts = self._opts
 
-        validate_preflight(be.request_status(), red=opts.red, label=opts.label)
-
-        data = rasterize(
+        pages = rasterize_pages(
             images,
             opts.label,
             rotate=opts.rotate,
@@ -132,8 +136,10 @@ class Printer:
             red=opts.red,
         )
 
-        with be.drain_context():
-            be.write(data)
+        validate_preflight(be.request_status(), red=opts.red, label=opts.label)
 
-        time.sleep(0.3)
-        return be.request_status()
+        row_bytes = 186 if opts.red else 93
+        for page in pages:
+            # Allow for the whole page still being buffered, at 10 mm/s.
+            status = be.send_page(page, timeout_s=15 + len(page) / row_bytes / 120)
+        return status
