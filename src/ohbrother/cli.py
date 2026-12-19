@@ -176,7 +176,6 @@ def _cmd_print(args: argparse.Namespace) -> None:
     from .printer import Printer, PrintOptions
     from .render import render_for_label, render_image
 
-    identifier = _resolve_printer(args.printer)
     opts = PrintOptions(
         label=args.label,
         model=args.model,
@@ -253,9 +252,10 @@ def _cmd_print(args: argparse.Namespace) -> None:
             cut=opts.cut, dither=opts.dither,
             threshold=opts.threshold, red=opts.red,
         )
-        print(f"[dry-run] {len(data)} bytes — {opts.label} via {identifier}")
+        print(f"[dry-run] {len(data)} bytes — {opts.label}")
         return
 
+    identifier = _resolve_printer(args.printer)
     with Printer(identifier, opts) as p:
         post = p.print_images(images)
     print(f"Done — {post['status_type']}")
@@ -265,7 +265,6 @@ def _cmd_address(args: argparse.Namespace) -> None:
     from .printer import Printer, PrintOptions
     from .render import render_address
 
-    identifier = _resolve_printer(args.printer)
     opts = PrintOptions(label=args.label, model=args.model)
 
     try:
@@ -278,9 +277,10 @@ def _cmd_address(args: argparse.Namespace) -> None:
     if args.dry_run:
         from .raster import rasterize
         data = rasterize([img], opts.label)
-        print(f"[dry-run] {len(data)} bytes — {opts.label} via {identifier}")
+        print(f"[dry-run] {len(data)} bytes — {opts.label}")
         return
 
+    identifier = _resolve_printer(args.printer)
     with Printer(identifier, opts) as p:
         post = p.print_images([img])
     print(f"Done — {post['status_type']}")

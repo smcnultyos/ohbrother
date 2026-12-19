@@ -205,5 +205,21 @@ class TestPrintHint(unittest.TestCase):
         self.assertNotIn("ohbrother address", stderr_capture.getvalue())
 
 
+class TestDryRun(unittest.TestCase):
+
+    def test_dry_run_never_looks_for_a_printer(self):
+        from ohbrother import cli
+
+        address = "jane smith 123 main st springfield il 62701"
+        for argv in (["print", "hi"], ["address", address]):
+            with self.subTest(argv[0]), \
+                    patch("sys.argv", ["ohbrother", *argv, "--dry-run"]), \
+                    patch("ohbrother.detect.discover",
+                          side_effect=AssertionError("looked for a printer")), \
+                    patch("sys.stdout", StringIO()) as out:
+                cli.main()
+                self.assertIn("[dry-run]", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()
