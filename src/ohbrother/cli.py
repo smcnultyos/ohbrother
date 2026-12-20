@@ -15,7 +15,7 @@ def _build_parser() -> argparse.ArgumentParser:
               ohbrother print "Hello World"
               ohbrother print --label 62red --red "URGENT"
               ohbrother print --label 62red --red --text-color red "ALERT"
-              ohbrother print --label 29x90 "Jane Smith\\n123 Main St"
+              ohbrother print --label 29x90 $'Jane Smith\\n123 Main St'
               ohbrother print --image artwork.png
               ohbrother print --dry-run "test"
               ohbrother address "jane smith 123 main st springfield il 62701"

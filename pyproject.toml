@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ohbrother"
-version = "0.1.2"
+version = "0.2.0"
 description = "Rootless Brother QL-800 label printing without proprietary software"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -16,6 +16,7 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Printing",
     "Environment :: Console",
     "Operating System :: POSIX :: Linux",
@@ -32,9 +33,15 @@ ohbrother-install-udev = "ohbrother.udev_install:main"
 
 [project.urls]
 Repository = "https://github.com/smcnultyos/ohbrother"
+Changelog = "https://github.com/smcnultyos/ohbrother/blob/main/CHANGELOG.md"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+# An explicit list: files ignored only through .git/info/exclude (such as the
+# .beads task database) would otherwise be published.
+[tool.hatch.build.targets.sdist]
+only-include = ["src", "tests", "docs", "AGENTS.md", "CHANGELOG.md", "LICENSE", "README.md"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ohbrother"]
